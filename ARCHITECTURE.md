@@ -126,6 +126,7 @@ packages/core  zod schemas shared by all three
   - `disallowedTools` includes `Write`, `Edit`, `NotebookEdit` and `Bash`.
   - `canUseTool` allows only `Read`/`Grep`/`Glob` inside the run's `cwd`, plus the in-process `joinery` tools the run kind may use (`tools.ts`, thin wrappers over the HTTP routes, scoped to the run's review) and the read-only git tools (`gitTools.ts`).
   - Everything else, including tools the SDK adds later, is denied.
+  - Every run sets `permissionMode: 'default'`. Left out, Claude Code may start in auto mode, where a classifier approves calls instead of `canUseTool`.
 - **Models:** the pickers list what the local Claude Code reports (`supportedModels()`, cached in `cache_entry`), as family aliases (`opus`, `fable`, ...). A run starts on the exact model the alias resolves to. Nothing hard-codes a model version.
 - **Settings:**
   - `settingSources: []`, so the reviewed repo's `.claude` settings can't grant tools.

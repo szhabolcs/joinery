@@ -132,6 +132,9 @@ export async function generateReadingOrderPlan(options: GenerateReadingOrderPlan
         // `Bash` is removed outright rather than gated through a read-only
         // allowlist: no shell at all for the embedded agent, on either run kind.
         disallowedTools: ['Write', 'Edit', 'NotebookEdit', 'Bash'],
+        // Explicit: left out, Claude Code may pick auto mode, where a classifier
+        // approves calls instead of `canUseTool`.
+        permissionMode: 'default',
         canUseTool: makeAgentCanUseTool({ cwd: options.cwd, joineryTools: READING_ORDER_TOOLS }),
         // Refuses to load the reviewed repo's own `.claude/settings*.json` —
         // reviewing a branch that adds a permissive `allow` rule there must

@@ -87,7 +87,7 @@ export async function loadFileDiff(
     });
 
     const trimmed = trimPatchContext(patch.patch);
-    const parsed = parsePatchFiles(trimmed, cacheKey)[0]?.files[0];
+    const parsed = parsePatchFiles(trimmed, { cacheKeyPrefix: cacheKey })[0]?.files[0];
     const fileDiff: FileDiffMetadata = parsed ?? {
       name: entry.path,
       type: 'change',

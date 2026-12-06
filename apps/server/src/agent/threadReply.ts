@@ -153,6 +153,9 @@ export async function runThreadReplyAgent(
         cwd,
         model: resolveAgentModel(model),
         disallowedTools: ['Write', 'Edit', 'NotebookEdit', 'Bash'],
+        // Explicit: left out, Claude Code may pick auto mode, where a classifier
+        // approves calls instead of `canUseTool`.
+        permissionMode: 'default',
         canUseTool: makeAgentCanUseTool({ cwd }),
         mcpServers: { joinery: tools.server },
         settingSources: [],

@@ -5,8 +5,7 @@
     "jsx": "react-jsx",
     "types": ["vite/client"],
     "tsBuildInfoFile": "./.tsbuildinfo",
-    "paths": { "@/*": ["./src/*"] },
-    "baseUrl": "."
+    "paths": { "@/*": ["./src/*"] }
   },
   "include": ["src/**/*.ts", "src/**/*.tsx", "vite.config.ts"]
 }

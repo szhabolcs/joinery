@@ -62,7 +62,8 @@ const DIFF_GAP_BLOCK = 8;
 const DIFF_HEADER_HEIGHT = DIFF_LINE_HEIGHT + DIFF_GAP_BLOCK * 3;
 
 /**
- * Injected into every file item's shadow root. Each file becomes its own
+ * Injected into every file item's shadow root, and into the find panel's,
+ * which is no card: hence the `:not()` on the host rule. Each file becomes its own
  * card on the sunken shell (the centre pane has no island of its own, see
  * ReviewWindow.tsx) so file boundaries are unmistakable — previously the end
  * of one file ran straight into the next file's header on one continuous
@@ -79,7 +80,7 @@ const DIFF_HEADER_HEIGHT = DIFF_LINE_HEIGHT + DIFF_GAP_BLOCK * 3;
  * colour (context, separators, additions, deletions) follows from it.
  */
 const FILE_CARD_CSS = `
-:host {
+:host(:not([data-search-panel-overlay])) {
   --diffs-bg: var(--chrome-bg);
   border-radius: 10px;
   clip-path: inset(0 round 10px);
@@ -148,6 +149,7 @@ export function ReviewCodeView(): React.JSX.Element {
     reloadThreads,
     codeViewRef,
     toggleFileCollapsed,
+    expandFileForNavigation,
     setScrolledPath,
     fileViewOf,
     setFileView,
@@ -234,6 +236,12 @@ export function ReviewCodeView(): React.JSX.Element {
       // too much to page through at once for this app's density.
       expansionLineCount: 20,
       stickyHeaders: true,
+      // Cmd/ctrl+F opens CodeView's find panel, but from the app's own keymap
+      // (lib/keymap.ts): CodeView's binding only works while the diff has focus.
+      searchOptions: { disableShortcuts: true },
+      // Find unfolds a file to show a match in it; keep our item in step, or
+      // the next update would fold it again.
+      onItemCollapsedChange: (item) => expandFileForNavigation(item.id),
       disableVirtualizationBuffers: false,
       unsafeCSS: FILE_CARD_CSS + CODE_INTEL_CSS + PREVIEW_CSS,
       // Seams between file cards match the shell's 8px island gap.
@@ -252,7 +260,7 @@ export function ReviewCodeView(): React.JSX.Element {
         });
       },
     }),
-    [chromeMode, diffStyle, loadDiffFiles, onPostRender, onTokenClick, onTokenEnter, onTokenLeave, startDraftThread],
+    [chromeMode, diffStyle, expandFileForNavigation, loadDiffFiles, onPostRender, onTokenClick, onTokenEnter, onTokenLeave, startDraftThread],
   );
 
   const byPath = useMemo(() => new Map(fileList.map((f) => [f.path, f])), [fileList]);

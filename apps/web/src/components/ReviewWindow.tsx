@@ -79,6 +79,12 @@ function ReviewWindowInner(): React.JSX.Element {
     setRevisionHead: () => void review.setRevision('head'),
     setRevisionPr: () => void review.setRevision('pr'),
     goHomebase: () => goHomebase(),
+    ...(review.items.length > 0 && {
+      openFind: () => {
+        // Behind an open dialog, the panel couldn't take focus.
+        if (document.activeElement?.closest('[role="dialog"]') == null) review.codeViewRef.current?.openSearch({ mode: 'find' });
+      },
+    }),
     openPalette: () => openPaletteIn(undefined),
     openPaletteFiles: () => openPaletteIn('file'),
     openPaletteCommands: () => openPaletteIn('command'),
