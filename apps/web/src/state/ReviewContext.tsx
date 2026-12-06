@@ -1226,6 +1226,19 @@ export function ReviewProvider({
     [reviewId, viewOf, loadPatchInto, itemAnnotations, notifyItemMutated],
   );
 
+  // The switch in the file's header. The two views share no lines to keep in
+  // place, so from inside the file it goes to the file's start.
+  const switchFileView = useCallback(
+    async (path: string, view: FileView) => {
+      const viewer = codeViewRef.current?.getInstance();
+      const top = viewer?.getTopForItem(path);
+      const inside = viewer !== undefined && top !== undefined && top <= viewer.getScrollTop() + 1;
+      await setFileView(path, view);
+      if (inside) codeViewRef.current?.scrollTo({ type: 'item', id: path, align: 'start' });
+    },
+    [setFileView],
+  );
+
   // `CodeView` lays out the restored lines on a later frame than the
   // mutation, and a line can only be scrolled to once it is laid out.
   const showDiff = useCallback(
@@ -1356,7 +1369,7 @@ export function ReviewProvider({
     collapseAllFiles,
     expandAllFiles,
     fileViewOf,
-    setFileView: (path, view) => void setFileView(path, view),
+    setFileView: (path, view) => void switchFileView(path, view),
     showDiff,
   };
   // annotationsVersion is read only to satisfy the exhaustive-deps linter's

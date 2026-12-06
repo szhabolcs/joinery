@@ -13,7 +13,7 @@
  *
  * Image bytes are cached by blob SHA, like patches, so they never expire.
  */
-import type { FileDiffMetadata } from '@pierre/diffs';
+import type { CodeView, FileDiffMetadata } from '@pierre/diffs';
 import { api, NULL_BLOB, type BlobSide, type FileEntry, type Revision } from '@joinery/core';
 import { ApiError, callApi, getAuthToken } from './apiClient.ts';
 import { blobPairKey } from './diffLoader.ts';
@@ -123,6 +123,10 @@ export function previewFileDiff(entry: FileEntry): FileDiffMetadata {
  * holds a file-level annotation, which only previews use (a thread sits on a
  * line, never line 0). It hides the stub line and its gutter, and in split
  * view drops the empty deletions column so the preview spans the card.
+ *
+ * The line is squashed, not `display: none`: Pierre takes a line with no
+ * height for one that isn't laid out yet and skips measuring the item, which
+ * would leave everything below the first screen of a preview out of reach.
  */
 const PREVIEW_SLOTS = 'slot[name="annotation-additions-0"], slot[name="annotation-deletions-0"]';
 export const PREVIEW_CSS = `
@@ -134,15 +138,40 @@ pre:has(slot[name="annotation-additions-0"]) [data-deletions] {
 }
 [data-code]:has(${PREVIEW_SLOTS}) {
   & [data-gutter],
-  & [data-line],
   & [data-no-newline] {
     display: none;
+  }
+  & [data-line] {
+    height: 0.02px;
+    min-height: 0;
+    overflow: hidden;
+    visibility: hidden;
   }
   & [data-content] {
     grid-column: 1 / -1;
   }
 }
 `;
+
+/**
+ * When a file changes height, `CodeView` keeps the first visible line where it
+ * is. In a preview that is the stub's line, below everything there is to read,
+ * so opening a `<details>` or an image loading would push the text away. This
+ * holds the file's top instead. The anchor is edited in place because
+ * `CodeView` compares it by identity. Returns the undo.
+ */
+export function holdPreviewsByTop<A, C>(viewer: CodeView<A, C>, isPreviewed: (id: string) => boolean): () => void {
+  const original = viewer.getScrollAnchor;
+  viewer.getScrollAnchor = (scrollTop, availableItems) => {
+    const anchor = original.call(viewer, scrollTop, availableItems);
+    if (anchor?.type !== 'line' || !isPreviewed(anchor.id)) return anchor;
+    const top = viewer.getTopForItem(anchor.id);
+    return top === undefined ? anchor : Object.assign(anchor, { type: 'item' as const, viewportOffset: top - scrollTop });
+  };
+  return () => {
+    viewer.getScrollAnchor = original;
+  };
+}
 
 /** Each review's per-file view choices, for this browser session. */
 function viewStorageKey(reviewId: string): string {

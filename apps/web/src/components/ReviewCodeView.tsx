@@ -15,7 +15,7 @@ import { Check, ChevronDown, ChevronRight } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { CODE_INTEL_CSS } from '../lib/codeIntel.ts';
 import { makeLoadDiffFiles } from '../lib/diffLoader.ts';
-import { canSwitchView, PREVIEW_ANNOTATION_ID, PREVIEW_CSS, previewKindOf, type FileView } from '../lib/preview.ts';
+import { canSwitchView, holdPreviewsByTop, isPreviewDiff, PREVIEW_ANNOTATION_ID, PREVIEW_CSS, previewKindOf, type FileView } from '../lib/preview.ts';
 import { PREFERRED_HIGHLIGHTER } from '../lib/workerPool.tsx';
 import {
   DRAFT_THREAD_ID,
@@ -185,6 +185,15 @@ export function ReviewCodeView(): React.JSX.Element {
       if (path !== null) setScrolledPath(path);
     });
   };
+
+  useEffect(() => {
+    const viewer = codeViewRef.current?.getInstance();
+    if (viewer === undefined) return;
+    return holdPreviewsByTop(viewer, (id) => {
+      const item = codeViewRef.current?.getItem(id);
+      return item?.type === 'diff' && isPreviewDiff(item.fileDiff);
+    });
+  }, [items, review?.id, codeViewRef]);
 
   const loadDiffFiles = useMemo(
     () => makeLoadDiffFiles(review?.id ?? '', reviewState?.currentRevision),
