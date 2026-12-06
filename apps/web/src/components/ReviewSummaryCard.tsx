@@ -80,7 +80,7 @@ export function ReviewSummaryCard(): React.JSX.Element | null {
   // Same footprint as a file card (ReviewCodeView's FILE_CARD_CSS): full
   // width, 10px radius, the island ring, and the 8px seam below.
   return (
-    <section className="mb-2 rounded-[10px] bg-chrome-bg-raised font-sans outline outline-1 -outline-offset-1 outline-[var(--chrome-island-ring,var(--chrome-border))]">
+    <section className="diff-card-edges mb-2 rounded-[10px] bg-chrome-bg-raised font-sans outline outline-1 -outline-offset-1 outline-[var(--chrome-island-ring,var(--chrome-border))]">
       <div className="flex flex-col gap-1.5 px-4 py-3">
         <div className="flex min-w-0 items-center gap-2">
           <h2 className="min-w-0 truncate text-[15px] font-semibold text-chrome-fg">{title}</h2>

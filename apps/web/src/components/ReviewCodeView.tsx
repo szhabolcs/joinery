@@ -70,11 +70,10 @@ const DIFF_HEADER_HEIGHT = DIFF_LINE_HEIGHT + DIFF_GAP_BLOCK * 3;
  * surface. `clip-path` rather than `overflow: clip` so sticky headers keep
  * working. The frame matches `chrome-island` in styles/index.css, from the
  * same theme tokens (custom properties inherit into the shadow root). The
- * clip-path would cut off an outer ring or shadow, so the hairline is an
- * outline drawn 1px *inside* the edge (outlines paint over the content and
- * follow the radius), and the soft top sheen is an inset shadow on the
- * header. The card's surface is the islands' own: `--diffs-bg` (which the
- * library sets straight to the theme's background) is replaced by
+ * clip-path would cut off an outer ring or shadow, so the hairline is drawn
+ * 1px *inside* the edge (`diffs-container` in styles/index.css), and the soft
+ * top sheen is an inset shadow on the header. The card's surface is the
+ * islands' own: `--diffs-bg` (which the library sets straight to the theme's background) is replaced by
  * `--chrome-bg` — the same editor background, copied there by
  * lib/deriveChrome.ts — so the two can't drift apart. Every derived diff
  * colour (context, separators, additions, deletions) follows from it.
@@ -84,11 +83,9 @@ const FILE_CARD_CSS = `
   --diffs-bg: var(--chrome-bg);
   border-radius: 10px;
   clip-path: inset(0 round 10px);
-  outline: 1px solid var(--chrome-island-ring, var(--chrome-border));
-  outline-offset: -1px;
 }
 [data-diffs-header] {
-  border-radius: 10px 10px 0 0;
+  z-index: 3;
   box-shadow: inset 0 40px 40px -40px var(--chrome-island-sheen, transparent);
 }
 /*
@@ -104,31 +101,21 @@ const FILE_CARD_CSS = `
   z-index: 1;
 }
 /*
- * Corner masks. While a header is stuck, the file's code scrolls up under
- * it and shows through the two rounded top corners (the header's own
- * background stops at its border). These paint the region *outside* each
- * corner arc in the shell colour, so the card keeps a clean rounded top at
- * every scroll position. Off-screen (unstuck) they sit over shell that is
- * already that colour, so they are invisible. --chrome-bg-sunken inherits
- * through the shadow roots like any custom property.
+ * The card's edge while the pane cuts it off (see --card-edge-top in
+ * styles/index.css). At the top it rides on the sticky header, which is
+ * square under it so no code shows through the corners; the bottom is a
+ * sticky strip in styles/index.css.
  */
-[data-diffs-header]::before,
-[data-diffs-header]::after {
+[data-diffs-header]::before {
   content: '';
   position: absolute;
-  top: 0;
-  width: 10px;
-  height: 10px;
+  inset: 0;
   pointer-events: none;
   z-index: 3;
-}
-[data-diffs-header]::before {
-  left: 0;
-  background: radial-gradient(circle at 100% 100%, transparent 9.5px, var(--chrome-bg-sunken) 10px);
-}
-[data-diffs-header]::after {
-  right: 0;
-  background: radial-gradient(circle at 0 100%, transparent 9.5px, var(--chrome-bg-sunken) 10px);
+  background:
+    var(--card-edge-top),
+    var(--card-line) 0 10px / 1px 100% no-repeat,
+    var(--card-line) 100% 10px / 1px 100% no-repeat;
 }
 `;
 

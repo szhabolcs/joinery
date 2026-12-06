@@ -494,6 +494,64 @@ body {
   box-shadow: inset 0 40px 40px -40px var(--chrome-island-sheen);
 }
 
+/*
+ * A card in the diff pane keeps its rounded, bordered edge while the pane cuts
+ * it off: a strip of it sticks to the pane's top and bottom, painting the
+ * border and, outside each corner's arc, the shell. The strips belong to the
+ * cards, so there is no line across the gap between two or below the last one.
+ * The backgrounds are variables because the file cards are shadow roots, which
+ * only inherit (FILE_CARD_CSS in ReviewCodeView.tsx); the summary card uses
+ * `diff-card-edges`. At rest a strip lies exactly on the card's own border.
+ */
+.review-window {
+  --card-ring: var(--chrome-island-ring, var(--chrome-border));
+  --card-arc: transparent 8.75px, var(--card-ring) 9.25px, var(--card-ring) 9.75px, var(--chrome-bg-sunken) 10.25px;
+  --card-line: linear-gradient(var(--card-ring), var(--card-ring));
+  --card-edge-top:
+    radial-gradient(circle at 100% 100%, var(--card-arc)) 0 0 / 10px 10px no-repeat,
+    radial-gradient(circle at 0 100%, var(--card-arc)) 100% 0 / 10px 10px no-repeat,
+    var(--card-line) 10px 0 / calc(100% - 20px) 1px no-repeat;
+  --card-edge-bottom:
+    radial-gradient(circle at 100% 0, var(--card-arc)) 0 100% / 10px 10px no-repeat,
+    radial-gradient(circle at 0 0, var(--card-arc)) 100% 100% / 10px 10px no-repeat,
+    var(--card-line) 10px 100% / calc(100% - 20px) 1px no-repeat;
+}
+/*
+ * The clip also holds in the strips, whose negative margins let them slide
+ * 10px past the card's ends. The top one is in front: as the card's last few
+ * pixels leave, the two overlap and the bottom one's line would show outside
+ * the top one's corners.
+ */
+.diff-card-edges {
+  clip-path: inset(0 round 10px);
+  &::before { content: ''; display: block; position: sticky; top: 0; z-index: 4; height: 10px; margin-bottom: -10px; pointer-events: none; background: var(--card-edge-top); }
+}
+/*
+ * Here and not in FILE_CARD_CSS: the page's styles beat a shadow root's
+ * `:host`, so Tailwind's `::after { margin: 0 }` would undo the negative
+ * margin there and make every file 10px taller than CodeView's metrics.
+ */
+.diff-card-edges::after,
+diffs-container:not([data-search-panel-overlay])::after {
+  content: '';
+  display: block;
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  height: 10px;
+  margin-top: -10px;
+  pointer-events: none;
+  background: var(--card-edge-bottom);
+}
+/*
+ * A file card's border, over its code (an outline on the card itself ends up
+ * under it) but under its sticky header, which draws its own.
+ */
+diffs-container:not([data-search-panel-overlay]) {
+  position: relative;
+  &::before { content: ''; position: absolute; inset: 0; z-index: 2; border: 1px solid var(--card-ring); border-radius: 10px; pointer-events: none; }
+}
+
 /* Fenced blocks inside markdown (thread bodies, step notes), highlighted or still plain. */
 .thread-code-block pre {
   margin: 0;
