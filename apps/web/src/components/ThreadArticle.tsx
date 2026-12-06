@@ -244,7 +244,7 @@ export function ThreadArticle({
                       </ConfirmDelete>
                     </div>
                   </div>
-                  <Markdown>{comment.body}</Markdown>
+                  <Markdown className="markdown-comment">{comment.body}</Markdown>
                   <ReactionBar comment={comment} />
                 </div>
               </li>

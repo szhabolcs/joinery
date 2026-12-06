@@ -522,6 +522,42 @@ body {
 }
 
 /*
+ * A thread's comment (ThreadArticle.tsx): the structure Tailwind's reset takes
+ * away, at the thread's own text size and with small gaps. Headings barely
+ * grow, so a long agent reply doesn't shout in the middle of the diff.
+ */
+.markdown-comment {
+  --comment-line: color-mix(in srgb, var(--chrome-fg) 18%, transparent);
+  overflow-wrap: break-word;
+
+  & ul, & ol, & blockquote, & table, & .thread-code-block { margin: 6px 0; }
+  & :is(h1, h2, h3, h4, h5, h6) { margin: 12px 0 4px; font-weight: 600; line-height: 1.35; }
+  & h1 { font-size: 15px; }
+  & h2 { font-size: 14px; }
+
+  & ul, & ol { padding-left: 1.6em; }
+  & ul { list-style: disc; }
+  & ol { list-style: decimal; }
+  & :is(ul, ol) ul { list-style: circle; }
+  & li :is(ul, ol) { margin: 0; }
+  & li + li { margin-top: 2px; }
+  & .task-list-item { list-style: none; }
+  & .task-list-item input { margin: 0 0.2em 0.2em -1.4em; vertical-align: middle; }
+
+  & blockquote { padding-left: 10px; border-left: 3px solid var(--comment-line); color: var(--chrome-fg-muted); }
+  & hr { margin: 10px 0; border-color: var(--comment-line); }
+  & img { display: inline; max-width: 100%; }
+
+  /* A block, so a wide table scrolls by itself instead of widening the thread. */
+  & table { display: block; width: max-content; max-width: 100%; overflow-x: auto; border-collapse: collapse; }
+  & th, & td { padding: 3px 8px; border: 1px solid var(--comment-line); }
+  & th { font-weight: 600; }
+
+  & > :first-child:first-child { margin-top: 0; }
+  & > :last-child:last-child { margin-bottom: 0; }
+}
+
+/*
  * Markdown read as a document: a pull request's description
  * (ReviewSummaryCard.tsx) and a previewed file (FilePreview.tsx). The shared
  * `Markdown` is tuned for comment bodies; this follows GitHub's sizes and
