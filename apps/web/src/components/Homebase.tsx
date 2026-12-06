@@ -467,7 +467,6 @@ export function Homebase(): React.JSX.Element {
                               key={unit.key}
                               slot={unit.stack}
                               reorder={handle}
-                              inset="pl-4"
                               edge="left-0"
                             >
                               {cards}
@@ -567,7 +566,7 @@ export function Homebase(): React.JSX.Element {
                             <StackGroup
                               key={unit.key}
                               slot={unit.stack}
-                              inset="-mx-2 pl-5"
+                              bleed="-mx-2"
                               edge="-left-2"
                               itemGap
                             >
@@ -693,15 +692,15 @@ function StackPosition({ slot }: { slot: StackSlot }): React.JSX.Element {
 function StackGroup({
   slot,
   reorder,
-  inset,
+  bleed = '',
   edge,
   itemGap = false,
   children,
 }: {
   slot: StackSlot;
   reorder?: RowReorder | undefined;
-  /** The header's left padding (and, in a padded list, its bleed to the panel's edges), lining its icon up with the avatars below. */
-  inset: string;
+  /** In a padded list, the margin that takes the header out to the panel's edges. */
+  bleed?: string;
   /** Where the left edge bar sits: the panel's own left edge, whatever padding the list has. */
   edge: string;
   /** Space the members apart (the queue's rows are separate tiles). */
@@ -710,19 +709,24 @@ function StackGroup({
 }): React.JSX.Element {
   const label = `stack of ${String(slot.size)} on ${slot.stack.baseRefName}`;
   return (
-    <li {...reorder?.props} className={`group relative ${DROP_CLASS}`} aria-label={`Stacked pull requests, ${label}`}>
+    <li
+      {...reorder?.props}
+      className={`group relative ${DROP_CLASS}`}
+      // Mixed with the panel's own background rather than translucent, so the rows' dividers stop at the bar instead of showing through it.
+      style={{ '--stack-tint': 'color-mix(in oklab, var(--chrome-border) 50%, var(--chrome-bg))' } as React.CSSProperties}
+      aria-label={`Stacked pull requests, ${label}`}
+    >
       {/* A faint left bar from under the header down the stack's rows, so they read as one set; drawn over the rows, so nothing shifts.
-          It meets the header in a soft inner corner (a fillet cut by a radial gradient). Starting below the header keeps the
-          translucent tint from doubling up where the two would overlap. */}
+          It meets the header in a soft inner corner (a fillet cut by a radial gradient). */}
       <span aria-hidden className={`pointer-events-none absolute top-6 bottom-0 z-10 ${edge}`}>
-        <span className="absolute inset-y-0 left-0 w-[3px] bg-chrome-bg-active" />
+        <span className="absolute inset-y-0 left-0 w-[3px] bg-(--stack-tint)" />
         <span
           className="absolute top-0 left-[3px] size-1.5"
-          style={{ background: 'radial-gradient(circle at 100% 100%, transparent 5.5px, var(--chrome-bg-active) 6px)' }}
+          style={{ background: 'radial-gradient(circle at 100% 100%, transparent 5.5px, var(--stack-tint) 6px)' }}
         />
       </span>
-      {/* The header shares the bar's faint tint, so bar and header read as one marker. */}
-      <div className={`relative flex h-6 items-center gap-1.5 rounded-tl-[6px] bg-chrome-bg-active pr-4 text-micro text-chrome-fg-muted ${inset}`}>
+      {/* Header and bar are the colour of the dividers between rows at half strength, so they read as one marker. Its icon sits as far from the left edge as from the top. */}
+      <div className={`relative flex h-6 items-center gap-1.5 bg-(--stack-tint) pr-4 pl-1.5 text-micro text-chrome-fg-muted ${bleed}`}>
         {reorder !== undefined && <ReorderGrip label={label} onMove={reorder.onMove} place="right-1" />}
         <Layers size={12} strokeWidth={1.75} className="shrink-0" aria-hidden />
         <span className="font-medium">Stack</span>
