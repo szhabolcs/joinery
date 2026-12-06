@@ -33,6 +33,8 @@ const STATE_ICON: Record<PullState, { icon: typeof GitPullRequest; className: st
 const RAIL = 'pointer-events-none absolute left-[15px] w-px -translate-x-1/2 bg-chrome-border-strong';
 const ICON_TOP = 9;
 const ICON_SIZE = 14;
+/** Between rows, so two tinted ones (current and hovered) don't touch; the rail bridges it. Matches the list's `gap-1`. */
+const ROW_GAP = 4;
 
 export function StackMenu({
   stack,
@@ -80,7 +82,7 @@ export function StackMenu({
         <Menu.Positioner side="bottom" align="start" sideOffset={6} collisionPadding={8} className="z-50">
           <Menu.Popup className={`${MENU_POPUP_CLASS} w-[26rem] p-1.5`}>
             <div className="px-2 pt-1 pb-2 text-body font-semibold text-chrome-fg">Stack #{stack.number}</div>
-            <Menu.RadioGroup value={current}>
+            <Menu.RadioGroup value={current} className="flex flex-col gap-1">
               {members.map((member, i) => {
                 const state = STATE_ICON[member.state];
                 const Icon = state.icon;
@@ -90,14 +92,14 @@ export function StackMenu({
                     value={member.number}
                     closeOnClick
                     onClick={() => void open(member)}
-                    className="relative flex cursor-default select-none gap-2 rounded-md px-2 py-2 outline-hidden data-checked:bg-chrome-bg-active not-data-checked:data-highlighted:bg-chrome-bg-hover"
+                    className="group relative flex cursor-pointer select-none gap-2 rounded-md px-2 py-2 outline-hidden data-checked:cursor-default data-checked:bg-chrome-bg-active/75 not-data-checked:data-highlighted:bg-chrome-bg-hover"
                   >
                     {i > 0 && <span aria-hidden className={RAIL} style={{ top: 0, height: ICON_TOP }} />}
-                    <span aria-hidden className={RAIL} style={{ top: ICON_TOP + ICON_SIZE, bottom: 0 }} />
+                    <span aria-hidden className={RAIL} style={{ top: ICON_TOP + ICON_SIZE, bottom: i < members.length - 1 ? -ROW_GAP : 0 }} />
                     <Icon size={ICON_SIZE} strokeWidth={2} className={`relative mt-px shrink-0 ${state.className}`} aria-label={state.label} />
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span className="truncate text-body font-medium text-chrome-fg">{member.title ?? member.headRefName}</span>
-                      <span className="truncate text-micro text-chrome-fg-subtle">
+                      <span className="truncate text-micro text-chrome-fg-subtle group-data-checked:text-chrome-fg-muted">
                         <span className="tabular-nums">#{member.number}</span> · {member.headRefName}
                       </span>
                     </span>
