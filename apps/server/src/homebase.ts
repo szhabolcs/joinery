@@ -6,7 +6,7 @@
  * runs git or asks the forge; the repo pollers keep that state current and
  * announce changes on the `home` topic.
  */
-import type { CiStatus, PullDetail, PullStack, Repo, Review, ReviewSummary } from '@joinery/core';
+import type { CiStatus, PullStack, Repo, Review, ReviewSummary } from '@joinery/core';
 import {
   findReviewByBranch,
   getRepoState,
@@ -143,29 +143,6 @@ function emptySummary(reviewId: string): ReviewSummary {
     draft: false,
     unreadAgentReplies: 0,
     done: false,
-  };
-}
-
-/**
- * A `PullDetail` from the repo's stored open-pull list, for a review whose
- * own detail the poller hasn't read yet. It has no description or url (only
- * `gh pr view` reports those); null when the list doesn't have the PR.
- */
-export async function openPullDetail(db: Db, repo: Repo, prNumber: number): Promise<PullDetail | null> {
-  const open = (await getStoredPulls(db, repo)).pulls.find((p) => p.number === prNumber);
-  if (open === undefined) return null;
-  return {
-    number: open.number,
-    title: open.title,
-    body: '',
-    state: open.isDraft ? 'draft' : 'open',
-    authorLogin: open.authorLogin,
-    baseRefName: open.baseRefName,
-    ci: open.ci,
-    additions: open.additions,
-    deletions: open.deletions,
-    changedFiles: open.changedFiles,
-    url: null,
   };
 }
 

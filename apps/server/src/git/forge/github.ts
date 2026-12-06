@@ -13,14 +13,73 @@ import type {
   ListOpenPullsResult,
   MergedPrCommits,
   PullSearchHit,
+  PullSummary,
   ResolvedPr,
   SearchPullsResult,
   StoredStack,
 } from './types.ts';
 
 /** Run `gh` (see `runCli`): stdout on exit 0, `null` on anything else, including a host known to lack `gh`. */
-function runGh(args: readonly string[], cwd: string): Promise<string | null> {
-  return runCli('gh', args, cwd);
+function runGh(args: readonly string[], cwd: string, options?: { readonly quiet?: boolean }): Promise<string | null> {
+  return runCli('gh', args, cwd, options);
+}
+
+type BaseRepo = { host: string; owner: string; name: string };
+
+/** cwd -> the repo `gh` picks for that clone, so most GraphQL calls cost no extra lookup. Only successes are kept. */
+const baseRepos = new Map<string, { repo: BaseRepo; at: number }>();
+/** Short enough that a `gh repo set-default` or a changed remote is picked up without a restart. */
+const BASE_REPO_TTL_MS = 2 * 60_000;
+
+/**
+ * The repo `gh pr …` would use in `cwd`. Asked of `gh` rather than read from
+ * the origin, so SSH host aliases, `gh repo set-default` and Enterprise hosts
+ * resolve the same way for `gh api graphql`, which takes them explicitly.
+ */
+async function baseRepoOf(cwd: string): Promise<BaseRepo | null> {
+  const cached = baseRepos.get(cwd);
+  if (cached !== undefined && Date.now() - cached.at < BASE_REPO_TTL_MS) return cached.repo;
+  const stdout = await runGh(['repo', 'view', '--json', 'url'], cwd);
+  if (stdout === null) return null;
+  try {
+    const url = new URL(z.object({ url: z.string() }).parse(JSON.parse(stdout)).url);
+    const [owner, name] = url.pathname.split('/').filter((part) => part !== '');
+    if (owner === undefined || name === undefined) return null;
+    const repo = { host: url.host, owner, name };
+    baseRepos.set(cwd, { repo, at: Date.now() });
+    return repo;
+  } catch {
+    return null;
+  }
+}
+
+/** One GraphQL query against `cwd`'s repo (`$owner`/`$name` filled in); `repository` from the answer, else `null`. */
+async function queryRepository(query: string, variables: readonly string[], cwd: string): Promise<unknown> {
+  const repo = await baseRepoOf(cwd);
+  if (repo === null) return null;
+  const stdout = await runGh(
+    [
+      'api',
+      'graphql',
+      '--hostname',
+      repo.host,
+      '-f',
+      `owner=${repo.owner}`,
+      '-f',
+      `name=${repo.name}`,
+      ...variables,
+      '-f',
+      `query=${query}`,
+    ],
+    cwd,
+  );
+  if (stdout === null) return null;
+  try {
+    const parsed = z.object({ data: z.object({ repository: z.unknown() }) }).safeParse(JSON.parse(stdout));
+    return parsed.success ? (parsed.data.data.repository ?? null) : null;
+  } catch {
+    return null;
+  }
 }
 
 const prForBranchSchema = z.object({ number: z.number().int().positive(), state: z.string() });
@@ -39,7 +98,7 @@ async function findOpenPrNumberForBranch(
   branch: string,
   options: ForgeOptions,
 ): Promise<number | null> {
-  const stdout = await runGh(['pr', 'view', '--json', 'number,state', '--', branch], options.cwd);
+  const stdout = await runGh(['pr', 'view', '--json', 'number,state', '--', branch], options.cwd, { quiet: true });
   if (stdout === null) return null;
   try {
     const parsed = prForBranchSchema.safeParse(JSON.parse(stdout));
@@ -49,63 +108,20 @@ async function findOpenPrNumberForBranch(
   }
 }
 
-// `statusCheckRollup` items come in two incompatible shapes depending on
-// whether the check is a GitHub Actions "check run" or a legacy commit
-// "status context" — every field is optional and the
-// object is `.passthrough()`, so a shape gh changes tomorrow just carries no
-// signal instead of throwing; the whole array further `.catch([])`s so a
-// totally different `statusCheckRollup` shape degrades this PR's `ci` to
-// `null` rather than failing `listOpenPulls` for every PR in the repo.
-const rollupItemSchema = z
-  .object({
-    /** CheckRun-shaped: 'COMPLETED' | 'IN_PROGRESS' | 'QUEUED' | ... */
-    status: z.string().optional(),
-    /** CheckRun-shaped, only meaningful once `status === 'COMPLETED'`. */
-    conclusion: z.string().nullable().optional(),
-    /** StatusContext-shaped: 'SUCCESS' | 'FAILURE' | 'ERROR' | 'PENDING' | 'EXPECTED' */
-    state: z.string().optional(),
-  })
-  .passthrough();
-type RollupItem = z.infer<typeof rollupItemSchema>;
-const statusCheckRollupSchema = z.array(rollupItemSchema).catch([]);
-
-const reviewRequestItemSchema = z
-  .object({
-    login: z.string().optional(),
-    name: z.string().optional(),
-    __typename: z.string().optional(),
-  })
-  .passthrough();
-const reviewRequestsSchema = z.array(reviewRequestItemSchema).catch([]);
-
-const FAILING_VALUES = new Set(['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'ERROR']);
-
-/**
- * Roll up `statusCheckRollup` into one `CiStatus`: any failing check/status
- * wins outright, then any not-yet-completed/pending one, else passing when
- * there's at least one check, else `null` for "no checks at all".
- */
-export function deriveCiStatus(rollup: readonly RollupItem[]): CiStatus | null {
-  if (rollup.length === 0) return null;
-  let anyFailing = false;
-  let anyPending = false;
-  for (const item of rollup) {
-    if (item.conclusion !== null && item.conclusion !== undefined && FAILING_VALUES.has(item.conclusion)) {
-      anyFailing = true;
-    }
-    if (item.state !== undefined && FAILING_VALUES.has(item.state)) {
-      anyFailing = true;
-    }
-    if (item.status !== undefined && item.status !== 'COMPLETED') {
-      anyPending = true;
-    }
-    if (item.state === 'PENDING' || item.state === 'EXPECTED') {
-      anyPending = true;
-    }
+/** GitHub's own roll-up of a commit's checks, as its PR page shows it; `null` when there are none. */
+export function deriveCiStatus(state: string | null | undefined): CiStatus | null {
+  switch (state) {
+    case 'SUCCESS':
+      return 'passing';
+    case 'FAILURE':
+    case 'ERROR':
+      return 'failing';
+    case 'PENDING':
+    case 'EXPECTED':
+      return 'pending';
+    default:
+      return null;
   }
-  if (anyFailing) return 'failing';
-  if (anyPending) return 'pending';
-  return 'passing';
 }
 
 /**
@@ -121,85 +137,135 @@ export function deriveReviewRequested(
   return requests.some((r) => r.login === login);
 }
 
-const pullListItemSchema = z.object({
+/**
+ * What the list and a single PR both read. CI is only the head commit's
+ * rolled-up `state`: the individual checks (what `gh pr list --json
+ * statusCheckRollup` fetches) push a large repo's list past GitHub's 10 s
+ * limit, and nothing here shows them.
+ */
+const PULL_FIELDS = `
+  number title body url state isDraft updatedAt
+  headRefName headRefOid baseRefName
+  additions deletions changedFiles
+  author { __typename login }
+  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }`;
+
+const pullNodeSchema = z.object({
   number: z.number().int().positive(),
   title: z.string(),
-  headRefName: z.string(),
-  baseRefName: z.string(),
-  author: z.object({ login: z.string() }).nullable().default(null),
-  updatedAt: z.string(),
+  body: z.string().nullable().default(''),
+  url: z.string().nullable().default(null),
+  /** 'OPEN' | 'CLOSED' | 'MERGED' */
+  state: z.string(),
   isDraft: z.boolean(),
-  additions: z.number().int().nonnegative().optional(),
-  deletions: z.number().int().nonnegative().optional(),
-  changedFiles: z.number().int().nonnegative().optional(),
-  statusCheckRollup: statusCheckRollupSchema.optional().default([]),
-  reviewRequests: reviewRequestsSchema.optional().default([]),
-  headRefOid: z.string().optional(),
+  updatedAt: z.string(),
+  headRefName: z.string(),
+  headRefOid: z.string().nullable().default(null),
+  baseRefName: z.string(),
+  additions: z.number().int().nonnegative().nullable().default(null),
+  deletions: z.number().int().nonnegative().nullable().default(null),
+  changedFiles: z.number().int().nonnegative().nullable().default(null),
+  author: z.object({ __typename: z.string(), login: z.string() }).nullable().default(null),
+  // An unexpected shape costs this PR its CI, not the whole list.
+  commits: z
+    .object({
+      nodes: z.array(z.object({ commit: z.object({ statusCheckRollup: z.object({ state: z.string() }).nullable() }) })),
+    })
+    .catch({ nodes: [] }),
+});
+type PullNode = z.infer<typeof pullNodeSchema>;
+
+/** A bot's login the way `gh` itself prints it (`app/dependabot`). */
+function authorLoginOf(author: PullNode['author']): string | null {
+  if (author === null) return null;
+  return author.__typename === 'Bot' ? `app/${author.login}` : author.login;
+}
+
+function ciOf(p: PullNode): CiStatus | null {
+  return deriveCiStatus(p.commits.nodes[0]?.commit.statusCheckRollup?.state);
+}
+
+const pullPageSchema = z.object({
+  pullRequests: z.object({
+    pageInfo: z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() }),
+    nodes: z.array(
+      pullNodeSchema.extend({
+        reviewRequests: z
+          .object({
+            // Null for a reviewer the token can't see; a team comes back without a login.
+            nodes: z.array(z.object({ requestedReviewer: z.object({ login: z.string().optional() }).nullable() })),
+          })
+          .catch({ nodes: [] }),
+      }),
+    ),
+  }),
 });
 
-const OPEN_PULLS_LIMIT = 200;
+/** Small enough that a page stays far from GitHub's 10 s limit even with big PRs. */
+const PULLS_PER_PAGE = 50;
+/** 200 PRs; older ones are left out. */
+const PULLS_MAX_PAGES = 4;
+
+const OPEN_PULLS_QUERY = `query($owner: String!, $name: String!, $first: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(states: OPEN, first: $first, after: $after, orderBy: { field: CREATED_AT, direction: DESC }) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        ${PULL_FIELDS}
+        reviewRequests(first: 100) { nodes { requestedReviewer { ... on User { login } } } }
+      }
+    }
+  }
+}`;
 
 /**
- * List open, same-repo PRs via `gh pr list`. Fork PRs are out of scope
- * (a harder, deliberately deferred case) — `gh pr list` run inside the registered
- * clone already only returns PRs against *this* repo, so no extra filtering
- * is needed here to exclude forks from other repos entirely; a fork PR
- * that targets this repo would still appear, and is handled the same as
- * any other PR since head/base resolution doesn't care where the branch
- * physically lives, only that `headRefName` names something `gh`/git can
+ * Open PRs against this repo, newest first, a page at a time. One failed page
+ * fails the list: a partial one would read as the missing PRs being closed.
+ * Fork PRs are out of scope (a harder, deliberately deferred case) but not
+ * filtered: one that targets this repo is handled like any other, since
+ * head/base resolution only needs `headRefName` to name something git can
  * resolve.
  */
 async function listOpenPulls(options: ForgeOptions & { login: string | null }): Promise<ListOpenPullsResult> {
-  const stdout = await runGh(
-    [
-      'pr',
-      'list',
-      '--state',
-      'open',
-      // `gh` defaults to 30, which silently drops older PRs (and with them
-      // the CI/title of any review matched to one).
-      '--limit',
-      String(OPEN_PULLS_LIMIT),
-      '--json',
-      'number,title,headRefName,headRefOid,baseRefName,author,updatedAt,isDraft,additions,deletions,changedFiles,statusCheckRollup,reviewRequests',
-    ],
-    options.cwd,
-  );
-  if (stdout === null) {
-    return { available: false, pulls: [], ...unavailableFields(await cliUnavailable('gh', options.cwd)) };
+  const { cwd, login } = options;
+  const pulls: PullSummary[] = [];
+  let after: string | null = null;
+  for (let page = 0; page < PULLS_MAX_PAGES; page++) {
+    const variables: string[] = ['-F', `first=${String(PULLS_PER_PAGE)}`, ...(after === null ? [] : ['-f', `after=${after}`])];
+    const parsed = pullPageSchema.safeParse(await queryRepository(OPEN_PULLS_QUERY, variables, cwd));
+    if (!parsed.success) {
+      return { available: false, pulls: [], ...unavailableFields(await cliUnavailable('gh', cwd)) };
+    }
+    const { nodes, pageInfo } = parsed.data.pullRequests;
+    for (const p of nodes) {
+      const updatedAtMs = Date.parse(p.updatedAt);
+      pulls.push({
+        number: p.number,
+        title: p.title,
+        body: p.body ?? '',
+        url: p.url,
+        headRefName: p.headRefName,
+        baseRefName: p.baseRefName,
+        authorLogin: authorLoginOf(p.author),
+        updatedAt: p.updatedAt,
+        updatedAtUnix: Number.isFinite(updatedAtMs) ? Math.floor(updatedAtMs / 1000) : 0,
+        isDraft: p.isDraft,
+        additions: p.additions,
+        deletions: p.deletions,
+        changedFiles: p.changedFiles,
+        ci: ciOf(p),
+        headSha: p.headRefOid,
+        reviewRequested: deriveReviewRequested(
+          p.reviewRequests.nodes.map((r) => ({ login: r.requestedReviewer?.login })),
+          login,
+        ),
+        reviewId: null,
+        reviewStatus: null,
+      });
+    }
+    if (!pageInfo.hasNextPage || pageInfo.endCursor === null) break;
+    after = pageInfo.endCursor;
   }
-
-  let raw: unknown;
-  try {
-    raw = JSON.parse(stdout);
-  } catch {
-    return { available: true, pulls: [] };
-  }
-  const parsed = z.array(pullListItemSchema).safeParse(raw);
-  if (!parsed.success) return { available: true, pulls: [] };
-
-  const { login } = options;
-  const pulls = parsed.data.map((p) => {
-    const updatedAtMs = Date.parse(p.updatedAt);
-    return {
-      number: p.number,
-      title: p.title,
-      headRefName: p.headRefName,
-      baseRefName: p.baseRefName,
-      authorLogin: p.author?.login ?? null,
-      updatedAt: p.updatedAt,
-      updatedAtUnix: Number.isFinite(updatedAtMs) ? Math.floor(updatedAtMs / 1000) : 0,
-      isDraft: p.isDraft,
-      additions: p.additions ?? null,
-      deletions: p.deletions ?? null,
-      changedFiles: p.changedFiles ?? null,
-      ci: deriveCiStatus(p.statusCheckRollup),
-      headSha: p.headRefOid ?? null,
-      reviewRequested: deriveReviewRequested(p.reviewRequests, login),
-      reviewId: null,
-      reviewStatus: null,
-    };
-  });
   return { available: true, pulls };
 }
 
@@ -256,59 +322,35 @@ async function viewMergedPrCommits(
   }
 }
 
-const pullViewSchema = z.object({
-  number: z.number().int().positive(),
-  title: z.string(),
-  body: z.string().nullable().default(''),
-  /** 'OPEN' | 'CLOSED' | 'MERGED' */
-  state: z.string(),
-  isDraft: z.boolean().default(false),
-  author: z.object({ login: z.string() }).nullable().default(null),
-  baseRefName: z.string(),
-  statusCheckRollup: statusCheckRollupSchema.optional().default([]),
-  additions: z.number().int().nonnegative().optional(),
-  deletions: z.number().int().nonnegative().optional(),
-  changedFiles: z.number().int().nonnegative().optional(),
-  url: z.string().optional(),
-});
+const PULL_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) { ${PULL_FIELDS} }
+  }
+}`;
 
 /**
  * One PR in full (description, state, CI, size) for the review's summary
- * card, in a single `gh pr view`. Any state, not just open. `null` on any
+ * card, in a single query. Any state, not just open. `null` on any
  * failure (missing/unauthed `gh`, unknown number, malformed response).
  */
 async function viewPull(prNumber: number, options: ForgeOptions): Promise<PullDetail | null> {
-  const stdout = await runGh(
-    [
-      'pr',
-      'view',
-      String(prNumber),
-      '--json',
-      'number,title,body,state,isDraft,author,baseRefName,statusCheckRollup,additions,deletions,changedFiles,url',
-    ],
-    options.cwd,
-  );
-  if (stdout === null) return null;
-  try {
-    const parsed = pullViewSchema.safeParse(JSON.parse(stdout));
-    if (!parsed.success) return null;
-    const p = parsed.data;
-    return {
-      number: p.number,
-      title: p.title,
-      body: p.body ?? '',
-      state: p.state === 'MERGED' ? 'merged' : p.state === 'CLOSED' ? 'closed' : p.isDraft ? 'draft' : 'open',
-      authorLogin: p.author?.login ?? null,
-      baseRefName: p.baseRefName,
-      ci: deriveCiStatus(p.statusCheckRollup),
-      additions: p.additions ?? null,
-      deletions: p.deletions ?? null,
-      changedFiles: p.changedFiles ?? null,
-      url: p.url ?? null,
-    };
-  } catch {
-    return null;
-  }
+  const repository = await queryRepository(PULL_QUERY, ['-F', `number=${String(prNumber)}`], options.cwd);
+  const parsed = z.object({ pullRequest: pullNodeSchema }).safeParse(repository);
+  if (!parsed.success) return null;
+  const p = parsed.data.pullRequest;
+  return {
+    number: p.number,
+    title: p.title,
+    body: p.body ?? '',
+    state: p.state === 'MERGED' ? 'merged' : p.state === 'CLOSED' ? 'closed' : p.isDraft ? 'draft' : 'open',
+    authorLogin: authorLoginOf(p.author),
+    baseRefName: p.baseRefName,
+    ci: ciOf(p),
+    additions: p.additions,
+    deletions: p.deletions,
+    changedFiles: p.changedFiles,
+    url: p.url,
+  };
 }
 
 const searchHitSchema = z.object({
@@ -361,7 +403,7 @@ async function searchPulls(
   if (numberMatch !== null) {
     const outputs = await Promise.all(
       repos.map((r) =>
-        runGh(['pr', 'view', numberMatch[1] ?? '', '--repo', r.slug, '--json', SEARCH_FIELDS], r.cwd),
+        runGh(['pr', 'view', numberMatch[1] ?? '', '--repo', r.slug, '--json', SEARCH_FIELDS], r.cwd, { quiet: true }),
       ),
     );
     const pulls: PullSearchHit[] = [];
@@ -443,6 +485,7 @@ async function listStacks(options: ForgeOptions): Promise<StoredStack[] | null> 
       'repos/{owner}/{repo}/stacks?per_page=100',
     ],
     options.cwd,
+    { quiet: true },
   );
   if (stdout === null) return null;
   try {

@@ -6,14 +6,14 @@
  * Each round:
  *   1. one `git fetch origin` for the whole repo, plus the PR head of every
  *      review with a PR (into `refs/review/pr/<id>`);
- *   2. one forge call for the repo's open pulls, stored in `repo_state`;
+ *   2. the repo's open pulls from the forge, stored in `repo_state`;
  *   3. per review: match its PR, keep its base on the PR's current target
  *      branch, ask the forge once for a merged PR's pre-merge base, and hand
  *      the rest to `refreshReviewState`, the one writer of `review_state`.
  *
- * Every git and forge call goes through a p-queue, so a dozen repos polling
- * at once never run more than a few processes, and the forge never sees a
- * burst.
+ * Every git and forge call of a round goes through a p-queue, so a dozen repos
+ * polling at once never run more than a few processes, and the forge never
+ * sees a burst. Only `readPullNow` skips it: someone is waiting on that one.
  */
 import { access } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -42,6 +42,7 @@ import {
   revParse,
   type Forge,
   type ListOpenPullsResult,
+  type PullSummary,
   type StoredStack,
 } from '../git/index.ts';
 import type { EventBus } from './bus.ts';
@@ -55,12 +56,41 @@ const FETCH_TIMEOUT_MS = 60_000;
 /** A forge that had no stacks feature for the repo is asked again after this long. */
 const STACKS_RETRY_MS = 60 * 60_000;
 
+/** A `readPullNow` answer is reused for this long, until the round that stores it lands. */
+const DIRECT_READ_TTL_MS = 30_000;
+
 /** `git fetch` and `ls-remote`: network-bound, a few at a time across every repo. */
 const network = new PQueue({ concurrency: 3 });
 /** `gh`/`glab`/`gt`: a few at a time, and no more than 10 a second across every repo. */
 const forgeCalls = new PQueue({ concurrency: 3, interval: 1_000, intervalCap: 10 });
 /** Local git work per review (rev-parse, merge-base, diff): bounded so a big repo can't starve the rest. */
 const local = new PQueue({ concurrency: 4 });
+
+/** `<repo id>#<number>` -> the read in flight or just finished. */
+const directReads = new Map<string, Promise<PullDetail | null>>();
+
+/**
+ * One PR straight from the forge, for a review opened on a PR that isn't in
+ * the stored list (merged, closed, or newer than the last poll). Doesn't wait
+ * for the queue, the list or a fetch. Reads only: the poller's round, which
+ * shares the answer, is what stores it.
+ */
+export function readPullNow(repo: Repo, prNumber: number): Promise<PullDetail | null> {
+  const key = `${repo.id}#${String(prNumber)}`;
+  const existing = directReads.get(key);
+  if (existing !== undefined) return existing;
+  const read = forgeFor(repo)
+    .viewPull(prNumber, { cwd: repo.rootPath })
+    .then(normalize)
+    .catch(() => null);
+  directReads.set(key, read);
+  void read.then((detail) => {
+    // A failed read isn't kept, so the next ask tries again.
+    if (detail === null) directReads.delete(key);
+    else setTimeout(() => directReads.delete(key), DIRECT_READ_TTL_MS).unref?.();
+  });
+  return read;
+}
 
 export type RepoPollerDeps = {
   readonly db: Db;
@@ -75,6 +105,8 @@ class RepoPoller {
   #stopped = false;
   #wake: (() => void) | null = null;
   #timer: ReturnType<typeof setTimeout> | null = null;
+  /** Someone asked for a round since the last one started. */
+  #kicked = false;
   /** Review ids from the last round, to tell whether any of them is being watched. */
   #reviewIds: string[] = [];
   #defaultBranchChecked = false;
@@ -82,6 +114,9 @@ class RepoPoller {
   readonly #mergedAsked = new Set<string>();
   /** Until when the forge's stacks are not asked for (it had none to give). */
   #stacksRetryAt = 0;
+  /** List calls that failed in a row though the CLI works, and until when timed rounds skip the call. */
+  #pullsFailures = 0;
+  #pullsRetryAt = 0;
 
   constructor(deps: RepoPollerDeps, repoId: string) {
     this.#deps = deps;
@@ -97,8 +132,13 @@ class RepoPoller {
     this.kick();
   }
 
-  /** Poll now instead of at the next interval. */
+  /** Poll now instead of at the next interval; during a round, again right after it (it may have missed what changed). */
   kick(): void {
+    this.#kicked = true;
+    this.#wakeUp();
+  }
+
+  #wakeUp(): void {
     if (this.#timer !== null) clearTimeout(this.#timer);
     this.#timer = null;
     const wake = this.#wake;
@@ -108,15 +148,18 @@ class RepoPoller {
 
   async #loop(): Promise<void> {
     while (!this.#stopped) {
+      const asked = this.#kicked;
+      this.#kicked = false;
       try {
-        await this.#pollOnce();
+        await this.#pollOnce(asked);
       } catch (err) {
         console.error(`[poller ${this.#repoId}] poll failed:`, err);
       }
       if (this.#stopped) return;
+      if (this.#kicked) continue;
       await new Promise<void>((resolve) => {
         this.#wake = resolve;
-        this.#timer = setTimeout(() => this.kick(), this.#watched() ? WATCHED_INTERVAL_MS : IDLE_INTERVAL_MS);
+        this.#timer = setTimeout(() => this.#wakeUp(), this.#watched() ? WATCHED_INTERVAL_MS : IDLE_INTERVAL_MS);
         // The loop alone must not keep the process alive.
         this.#timer.unref?.();
       });
@@ -129,7 +172,8 @@ class RepoPoller {
     return this.#reviewIds.some((id) => bus.watchers(reviewTopic(id)) > 0);
   }
 
-  async #pollOnce(): Promise<void> {
+  /** `asked`: someone kicked this round, so it ignores the list's backoff. */
+  async #pollOnce(asked: boolean): Promise<void> {
     const { db } = this.#deps;
     let repo = await getRepoById(db, this.#repoId);
     if (repo === null) {
@@ -145,7 +189,7 @@ class RepoPoller {
     // the slower of the two rather than after both in a row.
     // Like lazygit: never fetch under a git command the user is running.
     const fetched = gitBusy(repo).then((busy) => (busy ? repo : this.#fetch(repo, reviews, forge)));
-    const facts = this.#pollPulls(repo, forge).then((pulls) =>
+    const facts = this.#pollPulls(repo, forge, asked).then((pulls) =>
       Promise.all(reviews.map((review) => this.#forgeFacts(repo, review, forge, pulls))),
     );
     const [current, forgeFacts] = await Promise.all([fetched, facts]);
@@ -185,14 +229,28 @@ class RepoPoller {
     return { ...repo, defaultBranch: remoteDefault };
   }
 
-  /** The repo's open pulls, stored (and announced) when they changed. The last good list survives a failed call. */
-  async #pollPulls(repo: Repo, forge: Forge): Promise<ListOpenPullsResult> {
+  /**
+   * The repo's open pulls, stored (and announced) when they changed. The last
+   * good list survives a failed call, and timed rounds then ask less and less
+   * often (the round's fetch keeps its pace). A CLI that can't be asked at all
+   * has its own cache in `git/forge/cli.ts`.
+   */
+  async #pollPulls(repo: Repo, forge: Forge, asked: boolean): Promise<ListOpenPullsResult> {
     const { db, bus } = this.#deps;
     const stored = await getRepoState(db, repo.id);
     const previous = stored === null ? null : parsePulls(stored.pulls);
 
+    if (!asked && previous !== null && Date.now() < this.#pullsRetryAt) return previous;
+
     const { login } = await getMe(repo.rootPath, forge, repo.remoteHost);
     let result = await forgeCalls.add(() => forge.listOpenPulls({ cwd: repo.rootPath, login }));
+    if (!result.available && result.unavailableReason === undefined) {
+      this.#pullsFailures += 1;
+      this.#pullsRetryAt = Date.now() + Math.min(WATCHED_INTERVAL_MS * 2 ** this.#pullsFailures, IDLE_INTERVAL_MS);
+    } else {
+      this.#pullsFailures = 0;
+      this.#pullsRetryAt = 0;
+    }
     if (!result.available && previous?.available === true) return previous;
     if (result.available && result.pulls.length > 0) {
       const stacks = await this.#stacks(repo, forge, previous);
@@ -263,11 +321,10 @@ class RepoPoller {
   }
 
   /**
-   * The PR as the forge reports it. An open PR comes from the repo's list
-   * (fresh CI, title, draft, target branch every round); its full detail
-   * (description, url, size) is re-read only when the forge's `updatedAt`
-   * moved. A PR missing from the open list is merged or closed: asked
-   * directly until it's merged, which is final.
+   * The PR as the forge reports it. An open PR comes from the repo's list,
+   * which has it in full. A PR missing from the open list is merged or
+   * closed: asked directly until it's merged, which is final (a list kept
+   * from before the merge doesn't reopen it).
    */
   async #pullFacts(
     repo: Repo,
@@ -277,36 +334,24 @@ class RepoPoller {
     pulls: ListOpenPullsResult,
     facts: PullFacts,
   ): Promise<PullFacts> {
-    const cwd = repo.rootPath;
     const known = facts.pull !== null && facts.pull.number === prNumber ? facts.pull : null;
     const open = pulls.pulls.find((p) => p.number === prNumber);
+    const listed = open === undefined ? null : normalize(openPullDetail(open));
 
     let next: PullFacts;
-    if (open !== undefined) {
-      const stale = known === null || facts.pullUpdatedAt !== open.updatedAt || known.state === 'merged';
-      // A failed read keeps the last known detail (and is retried next round).
-      const read = stale ? normalize(await forgeCalls.add(() => forge.viewPull(prNumber, { cwd }))) : null;
-      const detail = read ?? known;
-      const pull: PullDetail | null =
-        detail === null
-          ? null
-          : {
-              ...detail,
-              title: open.title,
-              state: open.isDraft ? 'draft' : 'open',
-              baseRefName: open.baseRefName,
-              ci: open.ci,
-            };
+    if (known?.state === 'merged') {
+      next = facts;
+    } else if (open !== undefined && listed !== null) {
       next = {
-        pull,
+        pull: listed,
         pullHeadSha: open.headSha,
-        pullUpdatedAt: stale && read === null ? facts.pullUpdatedAt : open.updatedAt,
+        pullUpdatedAt: open.updatedAt,
         mergedBaseSha: facts.mergedBaseSha,
       };
-    } else if (known?.state === 'merged') {
-      next = facts;
     } else {
-      const detail = normalize(await forgeCalls.add(() => forge.viewPull(prNumber, { cwd })));
+      const key = `${repo.id}#${String(prNumber)}`;
+      const detail = await (directReads.get(key) ??
+        forgeCalls.add(() => forge.viewPull(prNumber, { cwd: repo.rootPath })).then(normalize));
       next = detail === null ? facts : { ...facts, pull: detail, pullHeadSha: null, pullUpdatedAt: null };
     }
 
@@ -377,6 +422,24 @@ function parsePulls(json: string): ListOpenPullsResult | null {
   } catch {
     return null;
   }
+}
+
+/** An open pull from the stored list as a `PullDetail`; null for one stored without its description (before 0.7.4). */
+export function openPullDetail(open: PullSummary): PullDetail | null {
+  if (open.body === undefined) return null;
+  return {
+    number: open.number,
+    title: open.title,
+    body: open.body,
+    state: open.isDraft ? 'draft' : 'open',
+    authorLogin: open.authorLogin,
+    baseRefName: open.baseRefName,
+    ci: open.ci,
+    additions: open.additions,
+    deletions: open.deletions,
+    changedFiles: open.changedFiles,
+    url: open.url ?? null,
+  };
 }
 
 /** Through the schema, so a stored pull compares equal to a re-read one whatever the forge's key order. */

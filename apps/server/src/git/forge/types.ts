@@ -9,8 +9,17 @@ import type { ForgeUnavailableReason, Pull, PullDetail, PullStack, PullState } f
 
 export type ForgeOptions = { cwd: string };
 
-/** Matches `Pull` from `@joinery/core` exactly; `reviewId` is always `null` here — the route fills it from the DB. */
-export type PullSummary = Pull;
+/**
+ * `Pull` from `@joinery/core` plus the description and page link, so a review
+ * opened from the list has its PR in full at once. Those two stay on the
+ * server (`GET /pulls` drops them). `reviewId` is always `null` here — the
+ * route fills it from the DB.
+ */
+export type PullSummary = Pull & {
+  /** Markdown, empty when there is none; absent only in a list stored before 0.7.4. */
+  body?: string;
+  url?: string | null;
+};
 
 export type ListOpenPullsResult = {
   /**
@@ -73,7 +82,7 @@ export interface Forge {
 
   /** The open pull for `branch`, or `null` — only open ones, so a reused branch name never binds an old pull. */
   findOpenPrNumberForBranch(branch: string, options: ForgeOptions): Promise<number | null>;
-  /** Open, same-repo pulls with CI and `reviewRequested` derived against `login`. */
+  /** Open, same-repo pulls, description included, with CI and `reviewRequested` derived against `login`. */
   listOpenPulls(options: ForgeOptions & { login: string | null }): Promise<ListOpenPullsResult>;
   /** Pulls of any state across `repos` (`slug` = `owner/name`, `cwd` = a clone to run the CLI in). */
   searchPulls(

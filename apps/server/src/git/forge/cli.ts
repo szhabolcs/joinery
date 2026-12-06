@@ -22,12 +22,11 @@ const PROBE_TIMEOUT_MS = 10_000;
 /** How long a "missing or unauthenticated" verdict (and a positive auth check) is trusted. */
 const AVAILABILITY_TTL_MS = 2 * 60_000;
 
-type SpawnResult = { stdout: string; exitCode: number } | null;
+type SpawnResult = { stdout: string; stderr: string; exitCode: number } | null;
 
 /**
  * Spawn `cli`; `null` when it can't be started (not installed). Prompts are
- * disabled and stdin ignored; stderr is drained so a chatty failure can't fill
- * its pipe and stall the process; killed after `timeoutMs`.
+ * disabled and stdin ignored; killed after `timeoutMs`.
  */
 export async function spawnCli(
   cli: ForgeCli,
@@ -48,12 +47,12 @@ export async function spawnCli(
   } catch {
     return null;
   }
-  const [stdout, , exitCode] = await Promise.all([
+  const [stdout, stderr, exitCode] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
     proc.exited,
   ]);
-  return { stdout, exitCode };
+  return { stdout, stderr, exitCode };
 }
 
 /** Why a host can't be asked; `null` in the cache means the last check passed. */
@@ -216,13 +215,40 @@ export async function cliUnavailable(cli: ForgeCli, cwd: string): Promise<CliUna
   return reason === null ? null : { reason, host };
 }
 
+/** When each distinct failure was last logged, so a host that is down costs a line a minute, not one per call. */
+const loggedAt = new Map<string, number>();
+const LOG_REPEAT_MS = 60_000;
+const LOG_MAX_KEYS = 500;
+
+function oneLine(text: string, max: number): string {
+  const line = text.replace(/\s+/gu, ' ').trim();
+  return line.length > max ? `${line.slice(0, max)}…` : line;
+}
+
+function logFailure(cli: ForgeCli, args: readonly string[], cwd: string, exitCode: number, stderr: string): void {
+  const reason = `exited ${String(exitCode)}: ${oneLine(stderr, 300) || '(no stderr; killed or timed out?)'}`;
+  const key = `${cli}\0${cwd}\0${reason}`;
+  const now = Date.now();
+  if (now - (loggedAt.get(key) ?? 0) < LOG_REPEAT_MS) return;
+  if (loggedAt.size >= LOG_MAX_KEYS) loggedAt.clear();
+  loggedAt.set(key, now);
+  console.error(`[${cli}] \`${oneLine([cli, ...args].join(' '), 120)}\` in ${cwd} ${reason}`);
+}
+
 /**
  * Run `cli`, returning stdout on exit 0 and `null` on anything else — not
  * installed, unauthenticated, a wrong remote, rate limited, or timed out.
  * Short-circuits to `null` while the host is known to be unavailable; a failed
  * call then checks `auth status` (cached) to decide whether to start doing so.
+ * A failure is logged unless the caller expects it (`quiet`: asking whether
+ * something exists at all).
  */
-export async function runCli(cli: ForgeCli, args: readonly string[], cwd: string): Promise<string | null> {
+export async function runCli(
+  cli: ForgeCli,
+  args: readonly string[],
+  cwd: string,
+  options: { readonly quiet?: boolean } = {},
+): Promise<string | null> {
   const host = await originHost(cwd);
   const key = `${cli}@${host ?? ''}`;
   const cached = availability.get(key);
@@ -234,6 +260,7 @@ export async function runCli(cli: ForgeCli, args: readonly string[], cwd: string
     return null;
   }
   if (result.exitCode === 0) return result.stdout;
+  if (options.quiet !== true) logFailure(cli, args, cwd, result.exitCode, result.stderr);
   // Only a failed `auth status` marks the host unavailable; the failure itself stays a plain `null`.
   if (!(cached !== undefined && cached.reason === null && fresh(cached))) {
     await probeAndCache(key, cli, host, cwd);

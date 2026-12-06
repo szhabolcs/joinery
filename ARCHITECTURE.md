@@ -81,6 +81,11 @@ packages/core  zod schemas shared by all three
   - `topic.changed` carries only a version; the client refetches through the normal API.
   - A review topic also streams file lists (tagged by revision), `root.rebound`, `thread.*` and `run.*`.
   - The browser never polls. Reconnecting just asks for the list again.
+- **Open PRs** are polled as one list per repo (`repo_state`), description and link included, so a review opened from it has its PR at once.
+  - GitHub's list is paged GraphQL that asks only for each head's rolled-up CI state. Never fetch the individual checks for a list: on a big repo that runs past GitHub's 10 s limit.
+  - A PR the list doesn't have is read directly when its review opens (`readPullNow`), outside the poll queue.
+  - A failed list keeps the last good one and backs off for timed rounds only; a kick (opening, focusing, refreshing) always asks. A kick during a round runs another right after it.
+  - Failed CLI calls are logged with their stderr, unless the caller expects them to fail.
 - **Stacked PRs** come only from a forge that reports them (GitHub's stacks API, `forge.listStacks`), stored with the repo's pulls. Never inferred from base/head chains; a host without the feature is re-asked hourly.
 - **Forges:** everything host-specific sits behind one `Forge` seam (`git/forge/`, picked by `forgeFor(repo)`). Nothing outside that module calls `gh`/`glab`/`gt` or hard-codes `refs/pull/`. Gitea calls pass the instance (`--host`) and the `owner/name` path explicitly, from the origin, rather than relying on `gt`'s repo discovery.
 

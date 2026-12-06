@@ -25,10 +25,10 @@ import type {
 } from './types.ts';
 
 /** `gt api <path>` against the instance of `cwd`'s origin: stdout on exit 0, `null` on anything else (see `runCli`). */
-async function runApi(path: string, cwd: string): Promise<string | null> {
+async function runApi(path: string, cwd: string, options?: { readonly quiet?: boolean }): Promise<string | null> {
   const host = await originHost(cwd);
   const hostArgs = host === null ? [] : ['--host', await giteaInstanceUrl(host, cwd)];
-  return runCli('gt', ['api', ...hostArgs, '--no-input', path], cwd);
+  return runCli('gt', ['api', ...hostArgs, '--no-input', path], cwd, options);
 }
 
 /** cwd -> `owner/name` of its origin, so each call costs no extra `git config`. */
@@ -254,6 +254,8 @@ async function listOpenPulls(options: ForgeOptions & { login: string | null }): 
     return {
       number: p.number,
       title: p.title,
+      body: p.body ?? '',
+      url: p.html_url ?? null,
       headRefName: p.head.ref,
       baseRefName: p.base.ref,
       authorLogin: p.user?.login ?? null,
@@ -365,7 +367,9 @@ async function searchPulls(
   const path = numberMatch !== null
     ? `pulls/${numberMatch[1] ?? ''}`
     : `issues?type=pulls&state=all&limit=${String(SEARCH_LIMIT)}&q=${encodeURIComponent(query)}`;
-  const outputs = await Promise.all(repos.map((r) => runApi(repoPath(r.slug, path), r.cwd)));
+  // Most repos don't have a given number; that's no failure worth logging.
+  const quiet = numberMatch !== null;
+  const outputs = await Promise.all(repos.map((r) => runApi(repoPath(r.slug, path), r.cwd, { quiet })));
 
   const pulls: PullSearchHit[] = [];
   outputs.forEach((stdout, i) => {

@@ -79,7 +79,7 @@ import {
   type Db,
 } from '../db/index.ts';
 import { listDirs } from '../fs/dirs.ts';
-import { buildReviewSummaries, getMeCached, getStoredPulls, openPullDetail, readStacks } from '../homebase.ts';
+import { buildReviewSummaries, getMeCached, getStoredPulls, readStacks } from '../homebase.ts';
 import { searchPullsCached } from '../pullSearchCache.ts';
 import { getReviewOrder, placeReviewsFirst, setReviewOrder } from '../reviewOrder.ts';
 import type { StoredCacheDeps } from '../storedCache.ts';
@@ -102,6 +102,7 @@ import {
 } from '../git/index.ts';
 import type { EngineRegistry } from '../engine/index.ts';
 import { captureContext } from '../engine/anchor.ts';
+import { openPullDetail, readPullNow } from '../engine/repoPoller.ts';
 import { projectThreads } from '../engine/threadProjection.ts';
 import { cancelRun, generateReadingOrder, requestThreadReply } from '../agent/runs.ts';
 import type { Invoke } from '../agent/tools.ts';
@@ -147,6 +148,8 @@ const threadsQuerySchema = z.object({
   status: z.enum(['open', 'resolved']).optional(),
   rev: revisionSchema.optional(),
 });
+/** How long `GET /reviews/:id/pull` waits on the forge; Bun drops a silent request after "10 s", in practice from about 8. */
+const PULL_READ_WAIT_MS = 6_000;
 const reviewPullQuerySchema = z.object({ refresh: z.enum(['true', 'false']).optional() });
 const resolveBodySchema = z.object({ resolved: z.boolean().default(true) });
 
@@ -399,7 +402,8 @@ export function buildRoutes(deps: RoutesDeps): Hono {
     if (query.refresh === 'true') pollers.kick(repo.id);
     const result = await getStoredPulls(deps.db, repo);
     const pulls = await Promise.all(
-      result.pulls.map(async (pull) => {
+      // The descriptions stay here; a review asks for its own PR's.
+      result.pulls.map(async ({ body: _body, url: _url, ...pull }) => {
         const existing = await findReviewByBranch(deps.db, repo.id, pull.headRefName);
         return { ...pull, reviewId: existing?.id ?? null, reviewStatus: existing?.status ?? null };
       }),
@@ -553,15 +557,27 @@ export function buildRoutes(deps: RoutesDeps): Hono {
     if (repo === null) throw notFound(`repo ${review.repoId} not found`);
     const query = parseQuery(reviewPullQuerySchema, c);
     if (query.refresh === 'true') pollers.kick(repo.id);
-    const stored = (await getReviewState(deps.db, id))?.pull ?? null;
-    // A review opened from a PR has no stored detail until the poller's
-    // first round finishes (a fetch and a `gh pr view`). The open-pull list
-    // it already stored has everything but the description and url, so the
-    // card shows the title, state and CI at once and fills in the rest when
-    // the poller announces the detail.
-    const pull = stored ?? (review.prNumber === null ? null : await openPullDetail(deps.db, repo, review.prNumber));
     const prNumber = review.prNumber;
-    const stacks = prNumber === null ? [] : await readStacks(deps.db, repo, await getStoredPulls(deps.db, repo));
+    if (prNumber === null) return c.json({ pull: (await getReviewState(deps.db, id))?.pull ?? null, stack: null });
+    // A review just opened from a PR has no stored detail until the poller's
+    // round finishes, but the open-pull list already has an open PR in full.
+    const readStored = async () => {
+      const pulls = await getStoredPulls(deps.db, repo);
+      const open = pulls.pulls.find((p) => p.number === prNumber);
+      const stored = (await getReviewState(deps.db, id))?.pull ?? null;
+      return { pulls, pull: stored ?? (open === undefined ? null : openPullDetail(open)) };
+    };
+    let { pulls, pull } = await readStored();
+    if (pull === null) {
+      // Any other PR is read from the forge right here, ahead of that round.
+      // A slow read stops holding the request; the round that shares it
+      // announces the PR. What landed meanwhile is re-read, since the client
+      // folds an event during this request into it.
+      const read = await Promise.race([readPullNow(repo, prNumber), Bun.sleep(PULL_READ_WAIT_MS).then(() => null)]);
+      ({ pulls, pull } = await readStored());
+      pull ??= read;
+    }
+    const stacks = await readStacks(deps.db, repo, pulls);
     const stack = stacks.find((s) => s.pulls.some((p) => p.number === prNumber)) ?? null;
     return c.json({ pull, stack });
   });

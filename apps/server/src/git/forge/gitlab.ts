@@ -23,8 +23,8 @@ import type {
 } from './types.ts';
 
 /** Run `glab` (see `runCli`): stdout on exit 0, `null` on anything else, including a host known to lack `glab`. */
-function runGlab(args: readonly string[], cwd: string): Promise<string | null> {
-  return runCli('glab', args, cwd);
+function runGlab(args: readonly string[], cwd: string, options?: { readonly quiet?: boolean }): Promise<string | null> {
+  return runCli('glab', args, cwd, options);
 }
 
 /** `glab api` GET of a path under the current clone's project (`projects/:fullpath/…`). */
@@ -33,8 +33,8 @@ function runProjectApi(path: string, cwd: string): Promise<string | null> {
 }
 
 /** `glab api` GET of a path under an explicit `owner/name` (possibly nested) project. */
-function runSlugApi(slug: string, path: string, cwd: string): Promise<string | null> {
-  return runGlab(['api', `projects/${encodeURIComponent(slug)}/${path}`], cwd);
+function runSlugApi(slug: string, path: string, cwd: string, options?: { readonly quiet?: boolean }): Promise<string | null> {
+  return runGlab(['api', `projects/${encodeURIComponent(slug)}/${path}`], cwd, options);
 }
 
 function parseJson(stdout: string): unknown {
@@ -95,6 +95,8 @@ async function findOpenPrNumberForBranch(branch: string, options: ForgeOptions):
 const pullListItemSchema = z.object({
   iid: z.number().int().positive(),
   title: z.string(),
+  description: z.string().nullable().default(''),
+  web_url: z.string().nullable().default(null),
   source_branch: z.string(),
   target_branch: z.string(),
   source_project_id: z.number().optional(),
@@ -176,6 +178,8 @@ async function listOpenPulls(options: ForgeOptions & { login: string | null }): 
     return {
       number: p.iid,
       title: p.title,
+      body: p.description ?? '',
+      url: p.web_url,
       headRefName: p.source_branch,
       baseRefName: p.target_branch,
       authorLogin: p.author?.username ?? null,
@@ -345,7 +349,9 @@ async function searchPulls(
   const path = numberMatch !== null
     ? `merge_requests/${numberMatch[1] ?? ''}`
     : `merge_requests?state=all&order_by=updated_at&per_page=${String(SEARCH_LIMIT)}&search=${encodeURIComponent(query)}`;
-  const outputs = await Promise.all(repos.map((r) => runSlugApi(r.slug, path, r.cwd)));
+  // Most repos don't have a given number; that's no failure worth logging.
+  const quiet = numberMatch !== null;
+  const outputs = await Promise.all(repos.map((r) => runSlugApi(r.slug, path, r.cwd, { quiet })));
 
   const pulls: PullSearchHit[] = [];
   outputs.forEach((stdout, i) => {
