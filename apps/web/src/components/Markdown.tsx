@@ -6,7 +6,9 @@
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { getHighlighterIfLoaded, getSharedHighlighter, type DiffsHighlighter } from '@pierre/diffs';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { isValidElement, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Info, Lightbulb, MessageSquareWarning, OctagonAlert, TriangleAlert, type LucideIcon } from 'lucide-react';
+import { remarkCallouts, type CalloutKind } from '../lib/remarkCallouts.ts';
 import { PREFERRED_HIGHLIGHTER } from '../lib/workerPool.tsx';
 import { useTheme } from '../state/ThemeContext.tsx';
 
@@ -74,23 +76,47 @@ function CodeBlock({
   );
 }
 
+const CALLOUTS: Record<CalloutKind, { label: string; Icon: LucideIcon }> = {
+  note: { label: 'Note', Icon: Info },
+  tip: { label: 'Tip', Icon: Lightbulb },
+  important: { label: 'Important', Icon: MessageSquareWarning },
+  warning: { label: 'Warning', Icon: TriangleAlert },
+  caution: { label: 'Caution', Icon: OctagonAlert },
+};
+
 // Body-scale prose (13px) with secondary-scale (12px) inline/fenced code, per
 // the shared type scale — this renders both in the narrow reading-order
 // panel (as step explanations, sized down to `text-xs` by that caller) and
 // in thread bodies, so it needs to look right at both its own default size
-// and when a caller overrides it smaller.
+// and when a caller overrides it smaller. A whole document (a pull request's
+// description, a previewed file) passes `markdown-document` for GitHub-like type.
 export function Markdown({ children, className = '' }: { children: string; className?: string }): React.JSX.Element {
   return (
     <div className={`prose-sm max-w-none text-body leading-relaxed text-chrome-fg [&_a]:text-chrome-accent [&_code]:text-xs [&_p]:my-1 ${className}`}>
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[remarkGfm, remarkCallouts]}
         components={{
-          code({ className, children: codeChildren }) {
-            const isBlock = className?.includes('language-') ?? false;
-            if (!isBlock) {
-              return <code className="rounded bg-chrome-bg-sunken px-1 py-0.5">{codeChildren}</code>;
-            }
-            return <CodeBlock className={className}>{codeChildren}</CodeBlock>;
+          // Every fenced block is a `pre` around one `code`, with or without a language; a `code` outside one is inline.
+          pre({ children: fenced }) {
+            if (!isValidElement<{ className?: string; children?: ReactNode }>(fenced)) return <pre>{fenced}</pre>;
+            return <CodeBlock className={fenced.props.className}>{fenced.props.children}</CodeBlock>;
+          },
+          blockquote({ node, children: quoted }) {
+            const kind = node?.properties['dataCallout'] as CalloutKind | undefined;
+            if (kind === undefined) return <blockquote>{quoted}</blockquote>;
+            const { label, Icon } = CALLOUTS[kind];
+            return (
+              <div className="markdown-callout" data-callout={kind}>
+                <p className="markdown-callout-title">
+                  <Icon size={16} strokeWidth={2} aria-hidden />
+                  {label}
+                </p>
+                {quoted}
+              </div>
+            );
+          },
+          code({ children: codeChildren }) {
+            return <code className="rounded bg-chrome-bg-sunken px-1 py-0.5">{codeChildren}</code>;
           },
         }}
       >

@@ -62,7 +62,7 @@ function MarkdownPreview({ request }: { request: BlobRequest }): React.JSX.Eleme
   if (text === 'error') return <p className="px-6 py-4 text-body text-chrome-fg-muted">Couldn't load this file.</p>;
   return (
     <div className="max-w-[860px] px-6 py-4">
-      <Markdown className="markdown-preview">{text.value}</Markdown>
+      <Markdown className="markdown-document">{text.value}</Markdown>
     </div>
   );
 }
