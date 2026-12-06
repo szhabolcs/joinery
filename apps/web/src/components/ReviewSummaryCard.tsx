@@ -6,9 +6,9 @@
  */
 import { Collapsible } from '@base-ui-components/react/collapsible';
 import type { CiStatus, PullDetail, PullStack, PullState, ResponseOf } from '@joinery/core';
-import { ChevronDown, ChevronRight } from 'lucide-react';
+import { ChevronDown, ChevronRight, ChevronUp } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { callApi } from '../lib/apiClient.ts';
 import { queryKeys } from '../lib/liveQueries.ts';
 import { useReview } from '../state/ReviewContext.tsx';
@@ -60,7 +60,6 @@ function useReviewPullQuery(reviewId: string | undefined): ResponseOf<'getReview
 export function ReviewSummaryCard(): React.JSX.Element | null {
   const { review, fileList } = useReview();
   const pull = useReviewPull(review?.id);
-  const [descriptionOpen, setDescriptionOpen] = useState(false);
 
   const totals = useMemo(() => {
     let additions = 0;
@@ -112,21 +111,86 @@ export function ReviewSummaryCard(): React.JSX.Element | null {
           </span>
         </div>
       </div>
-      {hasDescription && (
-        <Collapsible.Root open={descriptionOpen} onOpenChange={setDescriptionOpen} className="border-t border-chrome-border">
-          <Collapsible.Trigger className="flex h-8 w-full items-center gap-1.5 px-3 text-xs font-medium text-chrome-fg-muted hover:text-chrome-fg">
-            {descriptionOpen ? (
-              <ChevronDown size={14} strokeWidth={1.5} aria-hidden />
-            ) : (
-              <ChevronRight size={14} strokeWidth={1.5} aria-hidden />
-            )}
-            Description
-          </Collapsible.Trigger>
-          <Collapsible.Panel className="px-4 pt-2 pb-4">
-            <Markdown document>{pull.body}</Markdown>
-          </Collapsible.Panel>
-        </Collapsible.Root>
-      )}
+      {hasDescription && <Description body={pull.body} />}
     </section>
+  );
+}
+
+/** How far above the pane the "Description" line has to be before the floating button takes over. */
+const COLLAPSE_SLACK = 80;
+/** Shorter text than this ends before the button would be any use, so it gets no room for one. */
+const LONG_DESCRIPTION = 320;
+
+/**
+ * The PR's text behind a disclosure. A long one scrolls its own "Description"
+ * line away, so a second way to close it sticks to the bottom of the pane,
+ * over the text. At the end it has room of its own, which depends on the
+ * text's length only: if it came and went with the button, it would move the
+ * files while scrolling.
+ */
+function Description({ body }: { body: string }): React.JSX.Element {
+  const { codeViewRef } = useReview();
+  const [open, setOpen] = useState(false);
+  const [long, setLong] = useState(false);
+  const [lineGone, setLineGone] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const textRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const trigger = triggerRef.current;
+    const text = textRef.current;
+    if (!open || trigger === null || text === null) return;
+    const pane = trigger.closest('[data-diffs-code-view-header]')?.parentElement ?? null;
+    const line = new IntersectionObserver(([entry]) => setLineGone(entry?.isIntersecting === false), {
+      root: pane,
+      // Open-ended downwards: only a line above the pane counts as gone.
+      rootMargin: `${COLLAPSE_SLACK}px 0px 100000px 0px`,
+    });
+    const size = new ResizeObserver(() => setLong(text.offsetHeight > LONG_DESCRIPTION));
+    line.observe(trigger);
+    size.observe(text);
+    return () => {
+      line.disconnect();
+      size.disconnect();
+      setLineGone(false);
+    };
+  }, [open]);
+
+  // To the top first: from there `CodeView` has no file to hold in place while the card shrinks.
+  const collapse = () => {
+    codeViewRef.current?.scrollTo({ type: 'position', position: 0, behavior: 'instant' });
+    setOpen(false);
+    triggerRef.current?.focus({ preventScroll: true });
+  };
+
+  return (
+    <Collapsible.Root open={open} onOpenChange={setOpen} className="border-t border-chrome-border">
+      <Collapsible.Trigger
+        ref={triggerRef}
+        className="flex h-8 w-full items-center gap-1.5 px-3 text-xs font-medium text-chrome-fg-muted hover:text-chrome-fg"
+      >
+        {open ? <ChevronDown size={14} strokeWidth={1.5} aria-hidden /> : <ChevronRight size={14} strokeWidth={1.5} aria-hidden />}
+        Description
+      </Collapsible.Trigger>
+      <Collapsible.Panel className="pt-2">
+        <div ref={textRef} className="px-4 pb-4">
+          <Markdown document>{body}</Markdown>
+        </div>
+        {long && (
+          <div
+            data-shown={lineGone || undefined}
+            className="pointer-events-none invisible sticky bottom-0 z-2 flex justify-end px-3 pb-3 opacity-0 transition-[opacity,visibility] duration-150 data-shown:visible data-shown:opacity-100"
+          >
+            {/* The button's own background is see-through; this one hides the text under it. */}
+            <span className="pointer-events-auto flex rounded-md bg-chrome-bg-raised">
+              <button type="button" onClick={collapse} aria-label="Collapse description" className="chrome-btn">
+                <ChevronUp size={14} strokeWidth={1.5} aria-hidden />
+                Collapse
+              </button>
+            </span>
+          </div>
+        )}
+      </Collapsible.Panel>
+    </Collapsible.Root>
   );
 }
