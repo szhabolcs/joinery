@@ -76,6 +76,18 @@ function CodeBlock({
   );
 }
 
+/**
+ * A `#target` link (a footnote and its way back) scrolls there itself: the
+ * hash is the app's route, so following it would leave the review. Looked up
+ * in its own text, since every comment numbers its footnotes from 1.
+ */
+function scrollToTarget(event: React.MouseEvent<HTMLAnchorElement>): void {
+  event.preventDefault();
+  const link = event.currentTarget;
+  const targets = link.closest('[data-markdown]')?.querySelectorAll('[id]') ?? [];
+  [...targets].find((el) => `#${encodeURI(el.id)}` === link.hash)?.scrollIntoView({ block: 'center' });
+}
+
 const CALLOUTS: Record<CalloutKind, { label: string; Icon: LucideIcon }> = {
   note: { label: 'Note', Icon: Info },
   tip: { label: 'Tip', Icon: Lightbulb },
@@ -92,7 +104,7 @@ const CALLOUTS: Record<CalloutKind, { label: string; Icon: LucideIcon }> = {
 // description, a previewed file) passes `markdown-document` for GitHub-like type.
 export function Markdown({ children, className = '' }: { children: string; className?: string }): React.JSX.Element {
   return (
-    <div className={`prose-sm max-w-none text-body leading-relaxed text-chrome-fg [&_a]:text-chrome-accent [&_code]:text-xs [&_p]:my-1 ${className}`}>
+    <div data-markdown className={`prose-sm max-w-none text-body leading-relaxed text-chrome-fg [&_a]:text-chrome-accent [&_code]:text-xs [&_p]:my-1 ${className}`}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkCallouts]}
         components={{
@@ -100,6 +112,10 @@ export function Markdown({ children, className = '' }: { children: string; class
           pre({ children: fenced }) {
             if (!isValidElement<{ className?: string; children?: ReactNode }>(fenced)) return <pre>{fenced}</pre>;
             return <CodeBlock className={fenced.props.className}>{fenced.props.children}</CodeBlock>;
+          },
+          a({ node: _node, href, children: linked, ...props }) {
+            if (href?.startsWith('#')) return <a {...props} href={href} onClick={scrollToTarget}>{linked}</a>;
+            return <a {...props} href={href} target="_blank" rel="noreferrer">{linked}</a>;
           },
           blockquote({ node, children: quoted }) {
             const kind = node?.properties['dataCallout'] as CalloutKind | undefined;
