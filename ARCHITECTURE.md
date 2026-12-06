@@ -148,6 +148,7 @@ packages/core  zod schemas shared by all three
 - **Previews:**
   - Images (SVG included) show both sides rendered; markdown can switch from its diff to the rendered file. The choice is per file, for the session.
   - A preview is still the file's `CodeView` item: a one-line stub diff whose only annotation is file-level (`lineNumber: 0`), with the stub line squashed by CSS (never `display: none`: `CodeView` won't measure an item with a zero-height line). `holdPreviewsByTop` keeps that line from being the scroll anchor. Never a second view beside `CodeView`.
+  - Markdown documents (a pull request's description, a previewed file) render the HTML in them. It is anyone's text, so `rehype-sanitize` (GitHub's allow-list) always runs after `rehype-raw`. Comments and agent notes show HTML as text.
   - Previews are view-only. A previewed item carries no thread annotations; they come back with the diff.
   - Image bytes come from `GET /api/reviews/:id/blob`, ETagged by blob SHA and cached client-side by it. They are the reviewed repo's content, so the route serves them inert (`nosniff`, a sandboxing CSP) and the app shows them only through `<img>`, never inline. Over 10 MB waits for a click.
 - **Large files:**

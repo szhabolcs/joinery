@@ -123,7 +123,7 @@ export function ReviewSummaryCard(): React.JSX.Element | null {
             Description
           </Collapsible.Trigger>
           <Collapsible.Panel className="px-4 pt-2 pb-4">
-            <Markdown className="markdown-document">{pull.body}</Markdown>
+            <Markdown document>{pull.body}</Markdown>
           </Collapsible.Panel>
         </Collapsible.Root>
       )}

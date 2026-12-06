@@ -3,12 +3,14 @@
  * fenced code blocks highlighted through Pierre's shared highlighter (the
  * diff's own, see lib/workerPool.tsx) rather than pulling in a second one.
  */
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { type Options } from 'react-markdown';
+import rehypeRaw from 'rehype-raw';
+import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import remarkGfm from 'remark-gfm';
 import { getHighlighterIfLoaded, getSharedHighlighter, type DiffsHighlighter } from '@pierre/diffs';
 import { isValidElement, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Info, Lightbulb, MessageSquareWarning, OctagonAlert, TriangleAlert, type LucideIcon } from 'lucide-react';
-import { remarkCallouts, type CalloutKind } from '../lib/remarkCallouts.ts';
+import { CALLOUT_KINDS, remarkCallouts, type CalloutKind } from '../lib/remarkCallouts.ts';
 import { PREFERRED_HIGHLIGHTER } from '../lib/workerPool.tsx';
 import { useTheme } from '../state/ThemeContext.tsx';
 
@@ -79,14 +81,39 @@ function CodeBlock({
 /**
  * A `#target` link (a footnote and its way back) scrolls there itself: the
  * hash is the app's route, so following it would leave the review. Looked up
- * in its own text, since every comment numbers its footnotes from 1.
+ * in its own text, since every comment numbers its footnotes from 1. An id in
+ * a document carries a prefix its links don't (see DOCUMENT_HTML).
  */
 function scrollToTarget(event: React.MouseEvent<HTMLAnchorElement>): void {
   event.preventDefault();
   const link = event.currentTarget;
   const targets = link.closest('[data-markdown]')?.querySelectorAll('[id]') ?? [];
-  [...targets].find((el) => `#${encodeURI(el.id)}` === link.hash)?.scrollIntoView({ block: 'center' });
+  const isTarget = (el: Element) => [el.id, el.id.replace(/^user-content-/, '')].some((id) => `#${encodeURI(id)}` === link.hash);
+  [...targets].find(isTarget)?.scrollIntoView({ block: 'center' });
 }
+
+/**
+ * HTML inside a document: parsed, then cut down to what GitHub allows. The text
+ * is anyone's, so the sanitizer is what keeps a pull request from running code
+ * in the app; it must stay last. It prefixes every id, so one can't pose as an
+ * id of the app's, and footnotes leave their own prefix off to not get two.
+ */
+const DOCUMENT_HTML: Pick<Options, 'rehypePlugins' | 'remarkRehypeOptions'> = {
+  rehypePlugins: [
+    rehypeRaw,
+    [
+      rehypeSanitize,
+      {
+        ...defaultSchema,
+        attributes: {
+          ...defaultSchema.attributes,
+          blockquote: [...(defaultSchema.attributes?.['blockquote'] ?? []), ['dataCallout', ...CALLOUT_KINDS]],
+        },
+      },
+    ],
+  ],
+  remarkRehypeOptions: { clobberPrefix: '' },
+};
 
 const CALLOUTS: Record<CalloutKind, { label: string; Icon: LucideIcon }> = {
   note: { label: 'Note', Icon: Info },
@@ -101,16 +128,30 @@ const CALLOUTS: Record<CalloutKind, { label: string; Icon: LucideIcon }> = {
 // panel (as step explanations, sized down to `text-xs` by that caller) and
 // in thread bodies, so it needs to look right at both its own default size
 // and when a caller overrides it smaller. A whole document (a pull request's
-// description, a previewed file) passes `markdown-document` for GitHub-like type.
-export function Markdown({ children, className = '' }: { children: string; className?: string }): React.JSX.Element {
+// description, a previewed file) is a `document`: GitHub's type and its HTML.
+export function Markdown({
+  children,
+  className = '',
+  document = false,
+}: {
+  children: string;
+  className?: string;
+  document?: boolean;
+}): React.JSX.Element {
   return (
-    <div data-markdown className={`prose-sm max-w-none text-body leading-relaxed text-chrome-fg [&_a]:text-chrome-accent [&_code]:text-xs [&_p]:my-1 ${className}`}>
+    <div data-markdown className={`prose-sm max-w-none text-body leading-relaxed text-chrome-fg [&_a]:text-chrome-accent [&_code]:text-xs [&_p]:my-1 ${document ? 'markdown-document' : ''} ${className}`}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkCallouts]}
+        {...(document ? DOCUMENT_HTML : {})}
         components={{
           // Every fenced block is a `pre` around one `code`, with or without a language; a `code` outside one is inline.
-          pre({ children: fenced }) {
-            if (!isValidElement<{ className?: string; children?: ReactNode }>(fenced)) return <pre>{fenced}</pre>;
+          // A `pre` written as HTML can hold anything, and is shown as it is.
+          pre({ node, children: fenced }) {
+            const [only, ...others] = node?.children ?? [];
+            const isCode = others.length === 0 && only?.type === 'element' && only.tagName === 'code' && only.children.every((c) => c.type === 'text');
+            if (!isCode || !isValidElement<{ className?: string; children?: ReactNode }>(fenced)) {
+              return <div className="thread-code-block"><pre>{fenced}</pre></div>;
+            }
             return <CodeBlock className={fenced.props.className}>{fenced.props.children}</CodeBlock>;
           },
           a({ node: _node, href, children: linked, ...props }) {
